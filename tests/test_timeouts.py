@@ -80,6 +80,18 @@ def test_mock_transport_takes_a_limit_and_never_waits() -> None:
 
 
 CLIENTS = [jrpcx.Client, jrpcx.AsyncClient]
+TRANSPORTS = [jrpcx.HTTPTransport, jrpcx.AsyncHTTPTransport]
+
+
+@pytest.mark.parametrize("client_class", CLIENTS)
+def test_client_without_a_limit_stops_after_30_seconds(client_class: Any) -> None:
+    http = client_class("http://test")._get_transport()._client
+    assert http.timeout == httpx.Timeout(30.0)
+
+
+@pytest.mark.parametrize("transport_class", TRANSPORTS)
+def test_transport_without_a_limit_stops_after_30_seconds(transport_class: Any) -> None:
+    assert transport_class("http://test")._client.timeout == httpx.Timeout(30.0)
 
 
 @pytest.mark.parametrize("client_class", CLIENTS)

@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from jrpcx._batch import AsyncBatchCollector, BatchCollector
-from jrpcx._config import Timeout, TimeoutTypes
+from jrpcx._config import DEFAULT_TIMEOUT, Timeout, TimeoutTypes
 from jrpcx._exceptions import HTTPStatusError, InvalidResponseError, ProtocolError
 from jrpcx._id_generators import sequential
 from jrpcx._middleware import (
@@ -43,7 +43,7 @@ class BaseJSONRPCClient:
         url: str,
         *,
         transport: BaseTransport | AsyncBaseTransport | None = None,
-        timeout: TimeoutTypes = None,
+        timeout: TimeoutTypes = DEFAULT_TIMEOUT,
         headers: dict[str, str] | None = None,
         auth: httpx.Auth | tuple[str, str] | None = None,
         id_generator: Iterator[RequestID] | None = None,
@@ -287,7 +287,7 @@ class JSONRPCClient(BaseJSONRPCClient):
         url: str,
         *,
         transport: BaseTransport | None = None,
-        timeout: TimeoutTypes = None,
+        timeout: TimeoutTypes = DEFAULT_TIMEOUT,
         headers: dict[str, str] | None = None,
         auth: httpx.Auth | tuple[str, str] | None = None,
         id_generator: Iterator[RequestID] | None = None,
@@ -447,7 +447,7 @@ class AsyncJSONRPCClient(BaseJSONRPCClient):
         url: str,
         *,
         transport: AsyncBaseTransport | None = None,
-        timeout: TimeoutTypes = None,
+        timeout: TimeoutTypes = DEFAULT_TIMEOUT,
         headers: dict[str, str] | None = None,
         auth: httpx.Auth | tuple[str, str] | None = None,
         id_generator: Iterator[RequestID] | None = None,
