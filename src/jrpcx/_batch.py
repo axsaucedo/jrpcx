@@ -10,6 +10,7 @@ import json
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
+from jrpcx._exceptions import InvalidResponseError, ProtocolError
 from jrpcx._models import Response
 from jrpcx._types import JSONParams, RequestID
 
@@ -20,11 +21,17 @@ if TYPE_CHECKING:
 class BatchResult:
     """Rich container for batch JSON-RPC responses.
 
-    Provides filtering, lookup, and error checking for batch results.
+    Responses are in the order of the calls, whatever order the server sent
+    them in. ``missing`` has the IDs of calls that got no valid answer.
     """
 
-    def __init__(self, responses: list[Response]) -> None:
+    def __init__(
+        self,
+        responses: list[Response],
+        missing: list[RequestID] | None = None,
+    ) -> None:
         self._responses = responses
+        self.missing: list[RequestID] = missing or []
         self._by_id: dict[RequestID, Response] = {}
         for resp in responses:
             if resp.id is not None:
@@ -46,22 +53,27 @@ class BatchResult:
 
     @property
     def has_errors(self) -> bool:
-        """Return True if any response is an error."""
-        return any(r.is_error for r in self._responses)
+        """Return True if any response is an error, or missing."""
+        return bool(self.missing) or any(r.is_error for r in self._responses)
 
     def by_id(self, request_id: RequestID) -> Response | None:
         """Look up a response by its request ID."""
         return self._by_id.get(request_id)
 
     def values(self) -> list[Any]:
-        """Return result values from all responses.
+        """Return the result values, in the order of the calls.
 
-        Raises the first error encountered as a ServerError.
+        Raises the first error encountered as a ServerError, and an
+        InvalidResponseError if a call got no valid answer.
         """
         results: list[Any] = []
         for resp in self._responses:
             resp.raise_for_error()
             results.append(resp.result)
+        if self.missing:
+            raise InvalidResponseError(
+                f"No valid answer for the calls with ID {self.missing}"
+            )
         return results
 
     def __len__(self) -> int:
@@ -129,9 +141,16 @@ def _resolve_params(
     return None
 
 
-def _parse_batch_response(data: bytes) -> list[Response]:
-    """Parse batch response bytes into a list of Response objects."""
-    from jrpcx._exceptions import InvalidResponseError, ProtocolError
+def _read_batch(data: bytes, requests: list[dict[str, Any]]) -> BatchResult:
+    """Match the answers of the server with the calls that were sent.
+
+    The server may answer in any order. An answer that cannot be read counts
+    as missing, so that it does not take the good ones with it.
+    """
+    calls: list[RequestID] = [r["id"] for r in requests if "id" in r]
+    if not data.strip():
+        # Servers answer a batch of notifications with 204 and no body
+        return BatchResult([], missing=calls)
 
     try:
         parsed = json.loads(data)
@@ -143,7 +162,22 @@ def _parse_batch_response(data: bytes) -> list[Response]:
             f"Expected JSON array for batch response, got {type(parsed).__name__}"
         )
 
-    return [Response.from_dict(item) for item in parsed]
+    answers: dict[RequestID, Response] = {}
+    unread: list[Response] = []
+    for item in parsed:
+        try:
+            response = Response.from_dict(item)
+        except InvalidResponseError:
+            continue
+        if response.id in calls:
+            answers[response.id] = response
+        elif response.id is None and response.is_error:
+            # A server that could not read a request cannot say which one it was
+            unread.append(response)
+    return BatchResult(
+        [answers[i] for i in calls if i in answers] + unread,
+        missing=[i for i in calls if i not in answers],
+    )
 
 
 # --- Proxy helpers for batch collectors ---
@@ -296,11 +330,7 @@ class BatchCollector:
             return
         batch_bytes = json.dumps(self._requests).encode()
         response_bytes = self._transport.handle_request(batch_bytes)
-        # Server may return 204 for all-notification batches
-        if not response_bytes or response_bytes.strip() == b"":
-            self._results = BatchResult([])
-            return
-        self._results = BatchResult(_parse_batch_response(response_bytes))
+        self._results = _read_batch(response_bytes, self._requests)
 
 
 class AsyncBatchCollector:
@@ -378,7 +408,4 @@ class AsyncBatchCollector:
         response_bytes = await self._transport.handle_async_request(
             batch_bytes
         )
-        if not response_bytes or response_bytes.strip() == b"":
-            self._results = BatchResult([])
-            return
-        self._results = BatchResult(_parse_batch_response(response_bytes))
+        self._results = _read_batch(response_bytes, self._requests)

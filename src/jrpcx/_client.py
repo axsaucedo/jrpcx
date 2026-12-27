@@ -137,11 +137,6 @@ class BaseJSONRPCClient:
                 f"Invalid JSON in response: {exc}"
             ) from exc
 
-        if not isinstance(parsed, dict):
-            raise InvalidResponseError(
-                f"Expected JSON object, got {type(parsed).__name__}"
-            )
-
         response = Response.from_dict(parsed)
         # A server that could not read the request reports that without an id.
         unread = response.is_error and response.id is None

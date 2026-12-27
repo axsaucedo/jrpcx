@@ -118,7 +118,11 @@ class Response:
         )
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Response:
+    def from_dict(cls, data: Any) -> Response:
+        if not isinstance(data, dict):
+            raise InvalidResponseError(
+                f"Expected JSON object, got {type(data).__name__}"
+            )
         if "jsonrpc" not in data or data["jsonrpc"] != _JSONRPC_VERSION:
             raise InvalidResponseError(
                 f"Invalid or missing jsonrpc version: {data.get('jsonrpc')}"
