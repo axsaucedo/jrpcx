@@ -102,6 +102,8 @@ client = jrpcx.Client(
 
 For a user name and a password, pass `auth=("user", "pass")` in place of the header. With both, httpx sends the login and drops the token.
 
+`timeout` takes seconds, or `jrpcx.Timeout(connect=5, read=60)` for separate limits. Without it a call may wait forever. `client.call("slow_method", timeout=60)` sets another limit for one call.
+
 ### Error Handling
 
 ```python
@@ -175,11 +177,14 @@ with jrpcx.Client("http://localhost:8080") as client:
         batch.notify.log("batch started")  # notification inside batch
 
     # Access results after the batch context exits
-    print(batch.results.values())        # [3, 5]
+    print(batch.results.values())        # [3, 5], in the order of the calls
     print(batch.results.successes)       # list of successful Response objects
     print(batch.results.errors)          # list of error Response objects
+    print(batch.results.missing)         # ids of calls that got no valid answer
     print(batch.results.by_id(sum_id))   # lookup by request id
 ```
+
+`values()` raises if a call failed or got no valid answer. Middleware does not see batches or notifications; hooks do.
 
 Async:
 
@@ -256,7 +261,7 @@ client = jrpcx.AsyncClient(
 
 ### Logging Helpers
 
-One-liner request/response logging via event hooks:
+One-liner request/response logging via event hooks. Values of names such as `password` or `access_token` are written as `***`:
 
 ```python
 import logging
@@ -389,7 +394,7 @@ JSONRPCError
 |-------|-------------|
 | `jrpcx.Client` | Synchronous JSON-RPC client (alias for `JSONRPCClient`) |
 | `jrpcx.AsyncClient` | Asynchronous JSON-RPC client (alias for `AsyncJSONRPCClient`) |
-| `jrpcx.BatchResult` | What `batch.results` holds, with `.successes`, `.errors`, `.by_id()`, `.values()` |
+| `jrpcx.BatchResult` | What `batch.results` holds, with `.successes`, `.errors`, `.missing`, `.by_id()`, `.values()` |
 
 ### Transports
 
