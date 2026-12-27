@@ -53,7 +53,7 @@ def log_response(
                 level,
                 "← JSON-RPC error [%d]: %s",
                 response.error.code,
-                response.error.message,
+                _shorten(_one_line(response.error.message)),
             )
         else:
             logger.log(
@@ -65,9 +65,17 @@ def log_response(
     return hook
 
 
-def _summarize(value: Any, max_length: int = 80) -> str:
+def _one_line(text: str) -> str:
+    """Show line breaks and control characters, so that they do nothing."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
+def _summarize(value: Any) -> str:
     """Summarize a value for logging, truncating if too long."""
-    text = repr(value)
+    return _shorten(repr(value))
+
+
+def _shorten(text: str, max_length: int = 80) -> str:
     if len(text) > max_length:
         return text[: max_length - 3] + "..."
     return text

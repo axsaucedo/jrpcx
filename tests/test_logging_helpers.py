@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from typing import Any
+
+import pytest
 
 import jrpcx
 from jrpcx._logging import log_request, log_response
@@ -98,3 +101,45 @@ class TestLogIntegration:
         response_logs = [r for r in caplog.records if "result" in r.message.lower()]
         assert len(request_logs) >= 1
         assert len(response_logs) >= 1
+
+
+class TestWhatStaysOutOfTheLog:
+    def _log(
+        self, caplog: pytest.LogCaptureFixture, result: Any, params: Any = None
+    ) -> list[str]:
+        logger = logging.getLogger("test.jrpcx.safe")
+
+        def handler(req: Request) -> Response:
+            if isinstance(result, ErrorData):
+                return Response(id=req.id, error=result)
+            return Response(id=req.id, result=result)
+
+        client = jrpcx.Client(
+            "http://test",
+            transport=MockTransport(handler),
+            event_hooks={
+                "request": [log_request(logger)],
+                "response": [log_response(logger)],
+            },
+        )
+        with (
+            caplog.at_level(logging.DEBUG, logger=logger.name),
+            contextlib.suppress(jrpcx.ServerError),
+        ):
+            client.call("login", params)
+        return [r.getMessage() for r in caplog.records]
+
+    def test_error_message_stays_on_one_short_line(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        message = "no\nINFO a line of the server's own\r\x1b[31m" + "x" * 500
+        line = self._log(caplog, ErrorData(code=-32000, message=message))[-1]
+        assert line.startswith("← JSON-RPC error [-32000]: no\\nINFO a line")
+        assert line.isprintable()
+        assert len(line) < 120
+
+    def test_plain_error_message_is_not_changed(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        line = self._log(caplog, ErrorData(code=-32000, message="Straße 'x' fehlt"))[-1]
+        assert line == "← JSON-RPC error [-32000]: Straße 'x' fehlt"
