@@ -7,7 +7,7 @@ AsyncBatchCollector context managers for building batch requests.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from jrpcx._exceptions import HTTPStatusError, InvalidResponseError, ProtocolError
@@ -79,7 +79,7 @@ class BatchResult:
     def __len__(self) -> int:
         return len(self._responses)
 
-    def __iter__(self) -> Any:
+    def __iter__(self) -> Iterator[Response]:
         return iter(self._responses)
 
     def __getitem__(self, index: int) -> Response:
@@ -141,7 +141,11 @@ def _resolve_params(
     return None
 
 
-def _read_batch(data: bytes, requests: list[dict[str, Any]]) -> BatchResult:
+def _read_batch(
+    data: bytes,
+    requests: list[dict[str, Any]],
+    json_decoder: type[json.JSONDecoder] | None,
+) -> BatchResult:
     """Match the answers of the server with the calls that were sent.
 
     The server may answer in any order. An answer that cannot be read counts
@@ -153,7 +157,7 @@ def _read_batch(data: bytes, requests: list[dict[str, Any]]) -> BatchResult:
         return BatchResult([], missing=calls)
 
     try:
-        parsed = json.loads(data)
+        parsed = json.loads(data, cls=json_decoder)
     except (json.JSONDecodeError, ValueError) as exc:
         raise ProtocolError(f"Invalid JSON in batch response: {exc}") from exc
 
@@ -271,9 +275,15 @@ class BatchCollector:
         self,
         transport: BaseTransport,
         id_generator: Iterator[RequestID],
+        fire_hooks: Callable[..., None],
+        json_encoder: type[json.JSONEncoder] | None = None,
+        json_decoder: type[json.JSONDecoder] | None = None,
     ) -> None:
         self._transport = transport
         self._id_generator = id_generator
+        self._fire_hooks = fire_hooks
+        self._json_encoder = json_encoder
+        self._json_decoder = json_decoder
         self._requests: list[dict[str, Any]] = []
         self._results: BatchResult | None = None
 
@@ -331,12 +341,22 @@ class BatchCollector:
         if not self._requests:
             self._results = BatchResult([])
             return
-        batch_bytes = json.dumps(self._requests).encode()
+        for request in self._requests:
+            self._fire_hooks("request", request["method"], request.get("params"))
         try:
-            response_bytes = self._transport.handle_request(batch_bytes)
-        except HTTPStatusError as exc:
-            response_bytes = error_reply(exc)
-        self._results = _read_batch(response_bytes, self._requests)
+            batch_bytes = json.dumps(self._requests, cls=self._json_encoder).encode()
+            try:
+                response_bytes = self._transport.handle_request(batch_bytes)
+            except HTTPStatusError as exc:
+                response_bytes = error_reply(exc)
+            self._results = _read_batch(
+                response_bytes, self._requests, self._json_decoder
+            )
+        except Exception as exc:
+            self._fire_hooks("error", exc)
+            raise
+        for response in self._results:
+            self._fire_hooks("response", response)
 
 
 class AsyncBatchCollector:
@@ -350,9 +370,15 @@ class AsyncBatchCollector:
         self,
         transport: AsyncBaseTransport,
         id_generator: Iterator[RequestID],
+        fire_hooks: Callable[..., None],
+        json_encoder: type[json.JSONEncoder] | None = None,
+        json_decoder: type[json.JSONDecoder] | None = None,
     ) -> None:
         self._transport = transport
         self._id_generator = id_generator
+        self._fire_hooks = fire_hooks
+        self._json_encoder = json_encoder
+        self._json_decoder = json_decoder
         self._requests: list[dict[str, Any]] = []
         self._results: BatchResult | None = None
 
@@ -410,9 +436,19 @@ class AsyncBatchCollector:
         if not self._requests:
             self._results = BatchResult([])
             return
-        batch_bytes = json.dumps(self._requests).encode()
+        for request in self._requests:
+            self._fire_hooks("request", request["method"], request.get("params"))
         try:
-            response_bytes = await self._transport.handle_async_request(batch_bytes)
-        except HTTPStatusError as exc:
-            response_bytes = error_reply(exc)
-        self._results = _read_batch(response_bytes, self._requests)
+            batch_bytes = json.dumps(self._requests, cls=self._json_encoder).encode()
+            try:
+                response_bytes = await self._transport.handle_async_request(batch_bytes)
+            except HTTPStatusError as exc:
+                response_bytes = error_reply(exc)
+            self._results = _read_batch(
+                response_bytes, self._requests, self._json_decoder
+            )
+        except Exception as exc:
+            self._fire_hooks("error", exc)
+            raise
+        for response in self._results:
+            self._fire_hooks("response", response)

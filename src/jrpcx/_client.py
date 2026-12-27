@@ -434,7 +434,11 @@ class JSONRPCClient(BaseJSONRPCClient):
         """
         self._ensure_open()
         return BatchCollector(
-            self._sync_transport, self._id_generator
+            self._sync_transport,
+            self._id_generator,
+            self._fire_hooks,
+            self._json_encoder,
+            self._json_decoder,
         )
 
     def __getattr__(self, name: str) -> _MethodProxy:
@@ -591,7 +595,11 @@ class AsyncJSONRPCClient(BaseJSONRPCClient):
         """
         self._ensure_open()
         return AsyncBatchCollector(
-            self._async_transport, self._id_generator
+            self._async_transport,
+            self._id_generator,
+            self._fire_hooks,
+            self._json_encoder,
+            self._json_decoder,
         )
 
     def __getattr__(self, name: str) -> _AsyncMethodProxy:
