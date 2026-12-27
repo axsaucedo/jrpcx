@@ -7,7 +7,11 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
-from jrpcx._exceptions import error_class_for_code
+from jrpcx._exceptions import (
+    HTTPStatusError,
+    InvalidResponseError,
+    error_class_for_code,
+)
 from jrpcx._types import JSONParams, RequestID
 
 _JSONRPC_VERSION = "2.0"
@@ -48,7 +52,16 @@ class ErrorData:
         return d
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> ErrorData:
+    def from_dict(cls, data: Any) -> ErrorData:
+        """Read an error object. One that breaks JSON-RPC 2.0 raises."""
+        if (
+            not isinstance(data, dict)
+            or type(data.get("code")) is not int
+            or not isinstance(data.get("message"), str)
+        ):
+            raise InvalidResponseError(
+                "The error in the response has no integer code or no message"
+            )
         return cls(
             code=data["code"],
             message=data["message"],
@@ -109,24 +122,43 @@ class Response:
         )
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Response:
+    def from_dict(cls, data: Any) -> Response:
+        if not isinstance(data, dict):
+            raise InvalidResponseError(
+                f"Expected JSON object, got {type(data).__name__}"
+            )
         if "jsonrpc" not in data or data["jsonrpc"] != _JSONRPC_VERSION:
-            from jrpcx._exceptions import InvalidResponseError
-
             raise InvalidResponseError(
                 f"Invalid or missing jsonrpc version: {data.get('jsonrpc')}"
             )
 
+        # Some servers send "error": null beside a result. It says nothing wrong.
         error_data = None
-        if "error" in data:
+        if data.get("error") is not None:
             error_data = ErrorData.from_dict(data["error"])
+        elif "result" not in data:
+            raise InvalidResponseError(
+                "The response has neither a result nor an error"
+            )
 
-        result: Any = UNSET
-        if "result" in data:
-            result = data["result"]
+        result: Any = data.get("result", UNSET)
 
         return cls(
             id=data.get("id"),
             result=result,
             error=error_data,
         )
+
+
+def error_reply(exc: HTTPStatusError) -> bytes:
+    """Return the JSON-RPC error that came with a bad HTTP status.
+
+    Many servers send both. The error says more than the status, so it is
+    what the caller should see. Without one, the status is raised.
+    """
+    try:
+        if Response.from_dict(json.loads(exc.body)).is_error:
+            return exc.body
+    except (ValueError, InvalidResponseError):
+        pass
+    raise exc

@@ -19,7 +19,7 @@ with jrpcx.Client("http://localhost:8080") as client:
     tools = client.call("tools/list")
 
     # MCP: call a tool
-    result = client.call("tools/call", name="search", arguments={"query": "hello"})
+    result = client.call("tools/call", {"name": "search", "arguments": {"query": "hello"}})
 ```
 
 ## Features
@@ -52,7 +52,10 @@ with jrpcx.Client("http://localhost:8080") as client:
     result = client.add(1, 2)
 
     # Keyword params → JSON object
-    result = client.call("tools/call", name="search", arguments={"query": "hello"})
+    result = client.search(query="hello")
+
+    # .call() for any other name, with its params as one list or dict
+    result = client.call("tools/call", {"name": "search", "arguments": {"query": "hello"}})
 
     # Nested namespaces
     methods = client.system.listMethods()
@@ -72,7 +75,7 @@ import jrpcx
 
 async with jrpcx.AsyncClient("http://localhost:8080") as client:
     tools = await client.call("tools/list")
-    result = await client.call("tools/call", name="search", arguments={"query": "hello"})
+    result = await client.call("tools/call", {"name": "search", "arguments": {"query": "hello"}})
 ```
 
 ### Without Context Manager
@@ -93,10 +96,13 @@ import jrpcx
 client = jrpcx.Client(
     "http://localhost:8080",
     headers={"Authorization": "Bearer token"},
-    auth=("user", "pass"),
     timeout=30.0,
 )
 ```
+
+For a user name and a password, pass `auth=("user", "pass")` in place of the header. With both, httpx sends the login and drops the token.
+
+`timeout` takes seconds, or `jrpcx.Timeout(connect=5, read=60)` for separate limits. Without it a call may wait forever. `client.call("slow_method", timeout=60)` sets another limit for one call.
 
 ### Error Handling
 
@@ -144,7 +150,7 @@ Send fire-and-forget calls (no response, no `id` in the JSON-RPC request):
 import jrpcx
 
 with jrpcx.Client("http://localhost:8080") as client:
-    client.notify.log_event("user_login", user_id=42)
+    client.notify.log_event(event="user_login", user_id=42)
 
     # Nested namespaces work
     client.notify.system.shutdown()
@@ -154,7 +160,7 @@ Async:
 
 ```python
 async with jrpcx.AsyncClient("http://localhost:8080") as client:
-    await client.notify.log_event("user_login", user_id=42)
+    await client.notify.log_event(event="user_login", user_id=42)
 ```
 
 ### Batch Requests
@@ -166,16 +172,19 @@ import jrpcx
 
 with jrpcx.Client("http://localhost:8080") as client:
     with client.batch() as batch:
-        batch.add(1, 2)
+        sum_id = batch.add(1, 2)           # returns the request id
         batch.subtract(10, 5)
         batch.notify.log("batch started")  # notification inside batch
 
     # Access results after the batch context exits
-    print(batch.results.values())        # [3, 5]
+    print(batch.results.values())        # [3, 5], in the order of the calls
     print(batch.results.successes)       # list of successful Response objects
     print(batch.results.errors)          # list of error Response objects
-    print(batch.results.by_id("1"))      # lookup by request id
+    print(batch.results.missing)         # ids of calls that got no valid answer
+    print(batch.results.by_id(sum_id))   # lookup by request id
 ```
+
+`values()` raises if a call failed or got no valid answer. Middleware does not see batches or notifications; hooks do.
 
 Async:
 
@@ -252,7 +261,7 @@ client = jrpcx.AsyncClient(
 
 ### Logging Helpers
 
-One-liner request/response logging via event hooks:
+One-liner request/response logging via event hooks. Values of names such as `password` or `access_token` are written as `***`:
 
 ```python
 import logging
@@ -287,20 +296,22 @@ except InsufficientFunds as e:
 
 ### Custom Serialization
 
-Pass a custom `json_encoder` for types that `json.dumps` doesn't handle natively:
+Pass a custom `json_encoder` class for types that `json.dumps` doesn't handle natively:
 
 ```python
 import decimal
+import json
 import jrpcx
 
-def decimal_encoder(obj):
-    if isinstance(obj, decimal.Decimal):
-        return str(obj)
-    raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
+class DecimalEncoder(json.JSONEncoder):
+    def default(self, obj):
+        if isinstance(obj, decimal.Decimal):
+            return str(obj)
+        return super().default(obj)
 
 client = jrpcx.Client(
     "http://localhost:8080",
-    json_encoder=decimal_encoder,
+    json_encoder=DecimalEncoder,
 )
 client.transfer(amount=decimal.Decimal("1.005"))
 ```
@@ -383,8 +394,7 @@ JSONRPCError
 |-------|-------------|
 | `jrpcx.Client` | Synchronous JSON-RPC client (alias for `JSONRPCClient`) |
 | `jrpcx.AsyncClient` | Asynchronous JSON-RPC client (alias for `AsyncJSONRPCClient`) |
-| `jrpcx.BatchContext` | Context manager returned by `client.batch()` |
-| `jrpcx.BatchResults` | Results container with `.successes`, `.errors`, `.by_id()`, `.values()` |
+| `jrpcx.BatchResult` | What `batch.results` holds, with `.successes`, `.errors`, `.missing`, `.by_id()`, `.values()` |
 
 ### Transports
 

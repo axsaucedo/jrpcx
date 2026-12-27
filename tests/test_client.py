@@ -2,6 +2,7 @@
 
 import json
 
+import httpx
 import pytest
 
 from jrpcx._client import (
@@ -17,8 +18,8 @@ from jrpcx._exceptions import (
 )
 from jrpcx._id_generators import sequential
 from jrpcx._models import ErrorData, Request, Response
+from jrpcx._transports._http import HTTPTransport
 from jrpcx._transports._mock import AsyncMockTransport, MockTransport
-from jrpcx._types import USE_CLIENT_DEFAULT
 
 
 def echo_handler(request: Request) -> Response:
@@ -43,29 +44,6 @@ class TestBaseClient:
         client = BaseJSONRPCClient("http://localhost", id_generator=gen)
         assert client._next_id() == 100
         assert client._next_id() == 101
-
-    def test_build_request_bytes(self) -> None:
-        client = BaseJSONRPCClient("http://localhost")
-        data, req_id = client._build_request_bytes("tools/list")
-        parsed = json.loads(data)
-        assert parsed["jsonrpc"] == "2.0"
-        assert parsed["method"] == "tools/list"
-        assert parsed["id"] == req_id
-        assert "params" not in parsed
-
-    def test_build_request_with_params(self) -> None:
-        client = BaseJSONRPCClient("http://localhost")
-        data, _ = client._build_request_bytes("add", [1, 2])
-        parsed = json.loads(data)
-        assert parsed["params"] == [1, 2]
-
-    def test_build_request_with_dict_params(self) -> None:
-        client = BaseJSONRPCClient("http://localhost")
-        data, _ = client._build_request_bytes(
-            "greet", {"name": "Alice"}
-        )
-        parsed = json.loads(data)
-        assert parsed["params"] == {"name": "Alice"}
 
     def test_parse_response_success(self) -> None:
         client = BaseJSONRPCClient("http://localhost")
@@ -115,21 +93,6 @@ class TestBaseClient:
         t = Timeout(connect=1.0, read=5.0)
         client = BaseJSONRPCClient("http://localhost", timeout=t)
         assert client._timeout is t
-
-    def test_resolve_timeout_use_client_default(self) -> None:
-        client = BaseJSONRPCClient("http://localhost", timeout=5.0)
-        resolved = client._resolve_timeout(USE_CLIENT_DEFAULT)
-        assert isinstance(resolved, Timeout)
-
-    def test_resolve_timeout_override(self) -> None:
-        client = BaseJSONRPCClient("http://localhost", timeout=5.0)
-        resolved = client._resolve_timeout(10.0)
-        assert resolved == 10.0
-
-    def test_resolve_timeout_none(self) -> None:
-        client = BaseJSONRPCClient("http://localhost", timeout=5.0)
-        resolved = client._resolve_timeout(None)
-        assert resolved is None
 
 
 class TestJSONRPCClient:
@@ -325,25 +288,27 @@ class TestClientConfiguration:
         client = JSONRPCClient(
             rpc_url, headers={"X-Custom": "test"}
         )
-        result = client.call("echo", ["hi"])
-        assert result == ["hi"]
+        assert client.headers()["X-Custom"] == "test"
         client.close()
 
     def test_timeout_float_passed_to_transport(self) -> None:
         client = JSONRPCClient(
             "http://localhost:9999", timeout=3.0
         )
-        assert isinstance(client._timeout, Timeout)
-        assert client._timeout.read == 3.0
+        transport = client._sync_transport
+        assert isinstance(transport, HTTPTransport)
+        assert transport._client.timeout == httpx.Timeout(3.0)
         client.close()
 
-    def test_auth_tuple_accepted(self) -> None:
-        client = JSONRPCClient(
-            "http://localhost:9999",
-            auth=("user", "pass"),
-        )
-        assert client._auth == ("user", "pass")
-        client.close()
+    def test_auth_is_sent(self, rpc_url: str) -> None:
+        with JSONRPCClient(rpc_url, auth=("user", "pass")) as client:
+            assert client.headers()["Authorization"] == "Basic dXNlcjpwYXNz"
+
+    @pytest.mark.asyncio
+    async def test_async_auth_is_sent(self, rpc_url: str) -> None:
+        async with AsyncJSONRPCClient(rpc_url, auth=("user", "pass")) as client:
+            headers = await client.headers()
+            assert headers["Authorization"] == "Basic dXNlcjpwYXNz"
 
     @pytest.mark.asyncio
     async def test_async_headers_config(
@@ -352,8 +317,8 @@ class TestClientConfiguration:
         client = AsyncJSONRPCClient(
             rpc_url, headers={"X-Custom": "async-test"}
         )
-        result = await client.call("echo", ["async"])
-        assert result == ["async"]
+        headers = await client.headers()
+        assert headers["X-Custom"] == "async-test"
         await client.aclose()
 
     @pytest.mark.asyncio

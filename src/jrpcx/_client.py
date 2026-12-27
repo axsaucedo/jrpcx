@@ -4,23 +4,23 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from dataclasses import is_dataclass
+from functools import partial
 from typing import Any
 
 import httpx
 
 from jrpcx._batch import AsyncBatchCollector, BatchCollector
 from jrpcx._config import Timeout, TimeoutTypes
-from jrpcx._exceptions import InvalidResponseError, ProtocolError
+from jrpcx._exceptions import HTTPStatusError, InvalidResponseError, ProtocolError
 from jrpcx._id_generators import sequential
 from jrpcx._middleware import (
     AsyncMiddleware,
-    AsyncMiddlewareHandler,
     Middleware,
-    MiddlewareHandler,
     build_async_middleware_chain,
     build_middleware_chain,
 )
-from jrpcx._models import Request, Response
+from jrpcx._models import Request, Response, error_reply
 from jrpcx._transports import AsyncBaseTransport, BaseTransport
 from jrpcx._transports._http import AsyncHTTPTransport, HTTPTransport
 from jrpcx._types import (
@@ -96,22 +96,6 @@ class BaseJSONRPCClient:
     def _next_id(self) -> RequestID:
         return next(self._id_generator)
 
-    def _build_request_bytes(
-        self,
-        method: str,
-        params: JSONParams = None,
-    ) -> tuple[bytes, RequestID]:
-        """Build a JSON-RPC request and return (bytes, id)."""
-        request_id = self._next_id()
-        payload: dict[str, Any] = {
-            "jsonrpc": "2.0",
-            "method": method,
-            "id": request_id,
-        }
-        if params is not None:
-            payload["params"] = params
-        return json.dumps(payload, cls=self._json_encoder).encode(), request_id
-
     def _build_notification_bytes(
         self,
         method: str,
@@ -126,8 +110,10 @@ class BaseJSONRPCClient:
             payload["params"] = params
         return json.dumps(payload, cls=self._json_encoder).encode()
 
-    def _parse_response(self, data: bytes) -> Response:
-        """Parse JSON-RPC response bytes into a Response object."""
+    def _parse_response(
+        self, data: bytes, request_id: RequestID | None = None
+    ) -> Response:
+        """Parse the bytes of a response, which has to be for `request_id`."""
         try:
             parsed = json.loads(data, cls=self._json_decoder)
         except (json.JSONDecodeError, ValueError) as exc:
@@ -135,21 +121,14 @@ class BaseJSONRPCClient:
                 f"Invalid JSON in response: {exc}"
             ) from exc
 
-        if not isinstance(parsed, dict):
+        response = Response.from_dict(parsed)
+        # A server that could not read the request reports that without an id.
+        unread = response.is_error and response.id is None
+        if request_id is not None and response.id != request_id and not unread:
             raise InvalidResponseError(
-                f"Expected JSON object, got {type(parsed).__name__}"
+                f"The response is for {response.id!r}, not for {request_id!r}"
             )
-
-        return Response.from_dict(parsed)
-
-    def _resolve_timeout(
-        self,
-        timeout: TimeoutTypes | _UseClientDefault,
-    ) -> TimeoutTypes:
-        """Resolve per-request timeout, falling back to client default."""
-        if isinstance(timeout, _UseClientDefault):
-            return self._timeout
-        return timeout
+        return response
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -224,6 +203,16 @@ def _resolve_params(
     if args:
         return list(args)
     return None
+
+
+def _convert(result: Any, result_type: Callable[..., Any]) -> Any:
+    """Turn a result into the type that the caller asked for."""
+    validate = getattr(result_type, "model_validate", None)  # a Pydantic model
+    if validate is not None:
+        return validate(result)
+    if is_dataclass(result_type) and isinstance(result, dict):
+        return result_type(**result)
+    return result_type(result)
 
 
 # --- Notify proxies ---
@@ -325,35 +314,33 @@ class JSONRPCClient(BaseJSONRPCClient):
         if transport is not None:
             self._sync_transport: BaseTransport = transport
         else:
-            httpx_timeout = (
-                self._timeout.read
-                if isinstance(self._timeout, Timeout)
-                else self._timeout
-            )
             self._sync_transport = HTTPTransport(
                 url,
                 headers=headers,
                 auth=auth,
-                timeout=httpx_timeout,
-            )
-        # Build middleware chain wrapping the transport call
-        self._call_handler: MiddlewareHandler | None = None
-        if self._middleware_list:
-            self._call_handler = build_middleware_chain(
-                self._middleware_list,
-                self._inner_send,
+                timeout=self._timeout,
             )
 
     def _get_transport(self) -> BaseTransport:
         return self._sync_transport
 
-    def _inner_send(self, request: Request) -> Response:
+    def _inner_send(
+        self, request: Request, timeout: TimeoutTypes | _UseClientDefault
+    ) -> Response:
         """Innermost handler: serialize request, call transport, parse response."""
         request_bytes = json.dumps(
             request.to_dict(), cls=self._json_encoder
         ).encode()
-        response_bytes = self._sync_transport.handle_request(request_bytes)
-        return self._parse_response(response_bytes)
+        try:
+            if isinstance(timeout, _UseClientDefault):
+                response_bytes = self._sync_transport.handle_request(request_bytes)
+            else:
+                response_bytes = self._sync_transport.handle_request_within(
+                    request_bytes, timeout
+                )
+        except HTTPStatusError as exc:
+            response_bytes = error_reply(exc)
+        return self._parse_response(response_bytes, request.id)
 
     def call(
         self,
@@ -363,23 +350,27 @@ class JSONRPCClient(BaseJSONRPCClient):
         timeout: TimeoutTypes | _UseClientDefault = USE_CLIENT_DEFAULT,
         result_type: Callable[..., Any] | None = None,
     ) -> Any:
-        """Make a JSON-RPC call and return the result."""
+        """Make a JSON-RPC call and return the result.
+
+        `timeout` replaces the limit of the client for this call. With a retry
+        middleware it holds for each attempt.
+        """
         self._ensure_open()
         request_id = self._next_id()
         request = Request(method=method, params=params, id=request_id)
         self._fire_hooks("request", method, params)
         try:
-            if self._call_handler is not None:
-                response = self._call_handler(request)
-            else:
-                response = self._inner_send(request)
+            handler = build_middleware_chain(
+                self._middleware_list, partial(self._inner_send, timeout=timeout)
+            )
+            response = handler(request)
         except Exception as exc:
             self._fire_hooks("error", exc)
             raise
         self._fire_hooks("response", response)
         response.raise_for_error()
         if result_type is not None:
-            return result_type(response.result)
+            return _convert(response.result, result_type)
         return response.result
 
     def _send_notification(
@@ -418,7 +409,11 @@ class JSONRPCClient(BaseJSONRPCClient):
         """
         self._ensure_open()
         return BatchCollector(
-            self._sync_transport, self._id_generator
+            self._sync_transport,
+            self._id_generator,
+            self._fire_hooks,
+            self._json_encoder,
+            self._json_decoder,
         )
 
     def __getattr__(self, name: str) -> _MethodProxy:
@@ -479,37 +474,34 @@ class AsyncJSONRPCClient(BaseJSONRPCClient):
         if transport is not None:
             self._async_transport: AsyncBaseTransport = transport
         else:
-            httpx_timeout = (
-                self._timeout.read
-                if isinstance(self._timeout, Timeout)
-                else self._timeout
-            )
             self._async_transport = AsyncHTTPTransport(
                 url,
                 headers=headers,
                 auth=auth,
-                timeout=httpx_timeout,
-            )
-        # Build async middleware chain
-        self._call_handler: AsyncMiddlewareHandler | None = None
-        if self._middleware_list:
-            self._call_handler = build_async_middleware_chain(
-                self._middleware_list,
-                self._inner_send,
+                timeout=self._timeout,
             )
 
     def _get_transport(self) -> AsyncBaseTransport:
         return self._async_transport
 
-    async def _inner_send(self, request: Request) -> Response:
+    async def _inner_send(
+        self, request: Request, timeout: TimeoutTypes | _UseClientDefault
+    ) -> Response:
         """Innermost async handler: serialize, call transport, parse."""
         request_bytes = json.dumps(
             request.to_dict(), cls=self._json_encoder
         ).encode()
-        response_bytes = await self._async_transport.handle_async_request(
-            request_bytes
-        )
-        return self._parse_response(response_bytes)
+        transport = self._async_transport
+        try:
+            if isinstance(timeout, _UseClientDefault):
+                response_bytes = await transport.handle_async_request(request_bytes)
+            else:
+                response_bytes = await transport.handle_async_request_within(
+                    request_bytes, timeout
+                )
+        except HTTPStatusError as exc:
+            response_bytes = error_reply(exc)
+        return self._parse_response(response_bytes, request.id)
 
     async def call(
         self,
@@ -519,23 +511,27 @@ class AsyncJSONRPCClient(BaseJSONRPCClient):
         timeout: TimeoutTypes | _UseClientDefault = USE_CLIENT_DEFAULT,
         result_type: Callable[..., Any] | None = None,
     ) -> Any:
-        """Make an async JSON-RPC call and return the result."""
+        """Make an async JSON-RPC call and return the result.
+
+        `timeout` replaces the limit of the client for this call. With a retry
+        middleware it holds for each attempt.
+        """
         self._ensure_open()
         request_id = self._next_id()
         request = Request(method=method, params=params, id=request_id)
         self._fire_hooks("request", method, params)
         try:
-            if self._call_handler is not None:
-                response = await self._call_handler(request)
-            else:
-                response = await self._inner_send(request)
+            handler = build_async_middleware_chain(
+                self._middleware_list, partial(self._inner_send, timeout=timeout)
+            )
+            response = await handler(request)
         except Exception as exc:
             self._fire_hooks("error", exc)
             raise
         self._fire_hooks("response", response)
         response.raise_for_error()
         if result_type is not None:
-            return result_type(response.result)
+            return _convert(response.result, result_type)
         return response.result
 
     async def _send_notification(
@@ -574,7 +570,11 @@ class AsyncJSONRPCClient(BaseJSONRPCClient):
         """
         self._ensure_open()
         return AsyncBatchCollector(
-            self._async_transport, self._id_generator
+            self._async_transport,
+            self._id_generator,
+            self._fire_hooks,
+            self._json_encoder,
+            self._json_decoder,
         )
 
     def __getattr__(self, name: str) -> _AsyncMethodProxy:

@@ -63,6 +63,7 @@ class HTTPStatusError(TransportError):
         message: str,
         *,
         status_code: int,
+        body: bytes = b"",
         code: int | None = None,
         data: Any = None,
         request: Any = None,
@@ -72,6 +73,7 @@ class HTTPStatusError(TransportError):
             message, code=code, data=data, request=request, response=response
         )
         self.status_code = status_code
+        self.body = body
 
 
 # --- Protocol errors (JSON-RPC protocol violations) ---

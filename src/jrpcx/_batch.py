@@ -7,10 +7,11 @@ AsyncBatchCollector context managers for building batch requests.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
-from jrpcx._models import Response
+from jrpcx._exceptions import HTTPStatusError, InvalidResponseError, ProtocolError
+from jrpcx._models import Response, error_reply
 from jrpcx._types import JSONParams, RequestID
 
 if TYPE_CHECKING:
@@ -20,11 +21,17 @@ if TYPE_CHECKING:
 class BatchResult:
     """Rich container for batch JSON-RPC responses.
 
-    Provides filtering, lookup, and error checking for batch results.
+    Responses are in the order of the calls, whatever order the server sent
+    them in. ``missing`` has the IDs of calls that got no valid answer.
     """
 
-    def __init__(self, responses: list[Response]) -> None:
+    def __init__(
+        self,
+        responses: list[Response],
+        missing: list[RequestID] | None = None,
+    ) -> None:
         self._responses = responses
+        self.missing: list[RequestID] = missing or []
         self._by_id: dict[RequestID, Response] = {}
         for resp in responses:
             if resp.id is not None:
@@ -46,28 +53,33 @@ class BatchResult:
 
     @property
     def has_errors(self) -> bool:
-        """Return True if any response is an error."""
-        return any(r.is_error for r in self._responses)
+        """Return True if any response is an error, or missing."""
+        return bool(self.missing) or any(r.is_error for r in self._responses)
 
     def by_id(self, request_id: RequestID) -> Response | None:
         """Look up a response by its request ID."""
         return self._by_id.get(request_id)
 
     def values(self) -> list[Any]:
-        """Return result values from all responses.
+        """Return the result values, in the order of the calls.
 
-        Raises the first error encountered as a ServerError.
+        Raises the first error encountered as a ServerError, and an
+        InvalidResponseError if a call got no valid answer.
         """
         results: list[Any] = []
         for resp in self._responses:
             resp.raise_for_error()
             results.append(resp.result)
+        if self.missing:
+            raise InvalidResponseError(
+                f"No valid answer for the calls with ID {self.missing}"
+            )
         return results
 
     def __len__(self) -> int:
         return len(self._responses)
 
-    def __iter__(self) -> Any:
+    def __iter__(self) -> Iterator[Response]:
         return iter(self._responses)
 
     def __getitem__(self, index: int) -> Response:
@@ -129,21 +141,50 @@ def _resolve_params(
     return None
 
 
-def _parse_batch_response(data: bytes) -> list[Response]:
-    """Parse batch response bytes into a list of Response objects."""
-    from jrpcx._exceptions import InvalidResponseError, ProtocolError
+def _read_batch(
+    data: bytes,
+    requests: list[dict[str, Any]],
+    json_decoder: type[json.JSONDecoder] | None,
+) -> BatchResult:
+    """Match the answers of the server with the calls that were sent.
+
+    The server may answer in any order. An answer that cannot be read counts
+    as missing, so that it does not take the good ones with it.
+    """
+    calls: list[RequestID] = [r["id"] for r in requests if "id" in r]
+    if not data.strip():
+        # Servers answer a batch of notifications with 204 and no body
+        return BatchResult([], missing=calls)
 
     try:
-        parsed = json.loads(data)
+        parsed = json.loads(data, cls=json_decoder)
     except (json.JSONDecodeError, ValueError) as exc:
         raise ProtocolError(f"Invalid JSON in batch response: {exc}") from exc
 
+    if isinstance(parsed, dict):
+        # The server refused the batch as a whole
+        Response.from_dict(parsed).raise_for_error()
     if not isinstance(parsed, list):
         raise InvalidResponseError(
             f"Expected JSON array for batch response, got {type(parsed).__name__}"
         )
 
-    return [Response.from_dict(item) for item in parsed]
+    answers: dict[RequestID, Response] = {}
+    unread: list[Response] = []
+    for item in parsed:
+        try:
+            response = Response.from_dict(item)
+        except InvalidResponseError:
+            continue
+        if response.id in calls:
+            answers[response.id] = response
+        elif response.id is None and response.is_error:
+            # A server that could not read a request cannot say which one it was
+            unread.append(response)
+    return BatchResult(
+        [answers[i] for i in calls if i in answers] + unread,
+        missing=[i for i in calls if i not in answers],
+    )
 
 
 # --- Proxy helpers for batch collectors ---
@@ -234,9 +275,15 @@ class BatchCollector:
         self,
         transport: BaseTransport,
         id_generator: Iterator[RequestID],
+        fire_hooks: Callable[..., None],
+        json_encoder: type[json.JSONEncoder] | None = None,
+        json_decoder: type[json.JSONDecoder] | None = None,
     ) -> None:
         self._transport = transport
         self._id_generator = id_generator
+        self._fire_hooks = fire_hooks
+        self._json_encoder = json_encoder
+        self._json_decoder = json_decoder
         self._requests: list[dict[str, Any]] = []
         self._results: BatchResult | None = None
 
@@ -294,13 +341,22 @@ class BatchCollector:
         if not self._requests:
             self._results = BatchResult([])
             return
-        batch_bytes = json.dumps(self._requests).encode()
-        response_bytes = self._transport.handle_request(batch_bytes)
-        # Server may return 204 for all-notification batches
-        if not response_bytes or response_bytes.strip() == b"":
-            self._results = BatchResult([])
-            return
-        self._results = BatchResult(_parse_batch_response(response_bytes))
+        for request in self._requests:
+            self._fire_hooks("request", request["method"], request.get("params"))
+        try:
+            batch_bytes = json.dumps(self._requests, cls=self._json_encoder).encode()
+            try:
+                response_bytes = self._transport.handle_request(batch_bytes)
+            except HTTPStatusError as exc:
+                response_bytes = error_reply(exc)
+            self._results = _read_batch(
+                response_bytes, self._requests, self._json_decoder
+            )
+        except Exception as exc:
+            self._fire_hooks("error", exc)
+            raise
+        for response in self._results:
+            self._fire_hooks("response", response)
 
 
 class AsyncBatchCollector:
@@ -314,9 +370,15 @@ class AsyncBatchCollector:
         self,
         transport: AsyncBaseTransport,
         id_generator: Iterator[RequestID],
+        fire_hooks: Callable[..., None],
+        json_encoder: type[json.JSONEncoder] | None = None,
+        json_decoder: type[json.JSONDecoder] | None = None,
     ) -> None:
         self._transport = transport
         self._id_generator = id_generator
+        self._fire_hooks = fire_hooks
+        self._json_encoder = json_encoder
+        self._json_decoder = json_decoder
         self._requests: list[dict[str, Any]] = []
         self._results: BatchResult | None = None
 
@@ -374,11 +436,19 @@ class AsyncBatchCollector:
         if not self._requests:
             self._results = BatchResult([])
             return
-        batch_bytes = json.dumps(self._requests).encode()
-        response_bytes = await self._transport.handle_async_request(
-            batch_bytes
-        )
-        if not response_bytes or response_bytes.strip() == b"":
-            self._results = BatchResult([])
-            return
-        self._results = BatchResult(_parse_batch_response(response_bytes))
+        for request in self._requests:
+            self._fire_hooks("request", request["method"], request.get("params"))
+        try:
+            batch_bytes = json.dumps(self._requests, cls=self._json_encoder).encode()
+            try:
+                response_bytes = await self._transport.handle_async_request(batch_bytes)
+            except HTTPStatusError as exc:
+                response_bytes = error_reply(exc)
+            self._results = _read_batch(
+                response_bytes, self._requests, self._json_decoder
+            )
+        except Exception as exc:
+            self._fire_hooks("error", exc)
+            raise
+        for response in self._results:
+            self._fire_hooks("response", response)

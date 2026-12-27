@@ -4,12 +4,24 @@ from __future__ import annotations
 
 import httpx
 
+from jrpcx._config import Timeout, TimeoutTypes
 from jrpcx._exceptions import ConnectionError as RPCConnectionError
 from jrpcx._exceptions import HTTPStatusError, TimeoutError, TransportError
 from jrpcx._transports import AsyncBaseTransport, BaseTransport
 
 _JSON_RPC_CONTENT_TYPE = "application/json"
 _JSON_RPC_HEADERS = {"Content-Type": _JSON_RPC_CONTENT_TYPE}
+
+
+def _httpx_timeout(timeout: TimeoutTypes | httpx.Timeout) -> httpx.Timeout:
+    if isinstance(timeout, Timeout):
+        return httpx.Timeout(
+            connect=timeout.connect,
+            read=timeout.read,
+            write=timeout.write,
+            pool=timeout.pool,
+        )
+    return httpx.Timeout(timeout)
 
 
 class HTTPTransport(BaseTransport):
@@ -21,7 +33,7 @@ class HTTPTransport(BaseTransport):
         *,
         headers: dict[str, str] | None = None,
         auth: httpx.Auth | tuple[str, str] | None = None,
-        timeout: float | httpx.Timeout | None = None,
+        timeout: TimeoutTypes | httpx.Timeout = None,
         client: httpx.Client | None = None,
     ) -> None:
         self._url = url
@@ -33,16 +45,23 @@ class HTTPTransport(BaseTransport):
             self._client = httpx.Client(
                 headers=merged_headers,
                 auth=auth,
-                timeout=timeout,
+                timeout=_httpx_timeout(timeout),
             )
             self._owns_client = True
 
     def handle_request(self, request: bytes) -> bytes:
+        return self._post(request, self._client.timeout)
+
+    def handle_request_within(self, request: bytes, timeout: TimeoutTypes) -> bytes:
+        return self._post(request, _httpx_timeout(timeout))
+
+    def _post(self, request: bytes, timeout: httpx.Timeout) -> bytes:
         try:
             response = self._client.post(
                 self._url,
                 content=request,
                 headers=_JSON_RPC_HEADERS,
+                timeout=timeout,
             )
             response.raise_for_status()
         except httpx.TimeoutException as exc:
@@ -54,6 +73,7 @@ class HTTPTransport(BaseTransport):
                 f"HTTP {exc.response.status_code}: "
                 f"{exc.response.reason_phrase}",
                 status_code=exc.response.status_code,
+                body=exc.response.content,
             ) from exc
         except httpx.HTTPError as exc:
             raise TransportError(str(exc)) from exc
@@ -73,7 +93,7 @@ class AsyncHTTPTransport(AsyncBaseTransport):
         *,
         headers: dict[str, str] | None = None,
         auth: httpx.Auth | tuple[str, str] | None = None,
-        timeout: float | httpx.Timeout | None = None,
+        timeout: TimeoutTypes | httpx.Timeout = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._url = url
@@ -85,16 +105,25 @@ class AsyncHTTPTransport(AsyncBaseTransport):
             self._client = httpx.AsyncClient(
                 headers=merged_headers,
                 auth=auth,
-                timeout=timeout,
+                timeout=_httpx_timeout(timeout),
             )
             self._owns_client = True
 
     async def handle_async_request(self, request: bytes) -> bytes:
+        return await self._post(request, self._client.timeout)
+
+    async def handle_async_request_within(
+        self, request: bytes, timeout: TimeoutTypes
+    ) -> bytes:
+        return await self._post(request, _httpx_timeout(timeout))
+
+    async def _post(self, request: bytes, timeout: httpx.Timeout) -> bytes:
         try:
             response = await self._client.post(
                 self._url,
                 content=request,
                 headers=_JSON_RPC_HEADERS,
+                timeout=timeout,
             )
             response.raise_for_status()
         except httpx.TimeoutException as exc:
@@ -106,6 +135,7 @@ class AsyncHTTPTransport(AsyncBaseTransport):
                 f"HTTP {exc.response.status_code}: "
                 f"{exc.response.reason_phrase}",
                 status_code=exc.response.status_code,
+                body=exc.response.content,
             ) from exc
         except httpx.HTTPError as exc:
             raise TransportError(str(exc)) from exc
