@@ -89,3 +89,16 @@ def test_error_without_an_id_in_a_batch_is_kept() -> None:
     assert len(results.errors) == 1
     with pytest.raises(jrpcx.InvalidRequestError, match="cannot read it"):
         results.values()
+
+
+def test_batch_refused_as_a_whole_raises_the_error_of_the_server() -> None:
+    error = {"code": -32600, "message": "batches are not allowed"}
+    with pytest.raises(jrpcx.InvalidRequestError, match="batches are not allowed"):
+        run(lambda batch: {"jsonrpc": "2.0", "id": None, "error": error})
+
+
+@pytest.mark.asyncio
+async def test_batch_refused_as_a_whole_async() -> None:
+    error = {"code": -32600, "message": "batches are not allowed"}
+    with pytest.raises(jrpcx.InvalidRequestError, match="batches are not allowed"):
+        await run_async(lambda batch: {"jsonrpc": "2.0", "id": None, "error": error})

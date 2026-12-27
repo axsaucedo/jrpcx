@@ -157,6 +157,9 @@ def _read_batch(data: bytes, requests: list[dict[str, Any]]) -> BatchResult:
     except (json.JSONDecodeError, ValueError) as exc:
         raise ProtocolError(f"Invalid JSON in batch response: {exc}") from exc
 
+    if isinstance(parsed, dict):
+        # The server refused the batch as a whole
+        Response.from_dict(parsed).raise_for_error()
     if not isinstance(parsed, list):
         raise InvalidResponseError(
             f"Expected JSON array for batch response, got {type(parsed).__name__}"
