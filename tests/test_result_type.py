@@ -29,11 +29,38 @@ class TestResultType:
     def test_result_type_with_dataclass(self) -> None:
         transport = MockTransport(_dict_handler)
         client = jrpcx.Client("http://test", transport=transport)
-        user = client.call("get_user", result_type=lambda d: User(**d))
-        assert isinstance(user, User)
-        assert user.name == "Alice"
-        assert user.age == 30
+        user = client.call("get_user", result_type=User)
+        assert user == User(name="Alice", age=30)
         client.close()
+
+    def test_result_type_with_dataclass_that_has_defaults(self) -> None:
+        @dataclass
+        class Named:
+            name: str
+            age: int = 0
+
+        client = jrpcx.Client("http://test", transport=MockTransport(_dict_handler))
+        assert client.call("get_user", result_type=Named) == Named("Alice", 30)
+
+    def test_result_type_with_pydantic_model(self) -> None:
+        class Model:
+            """Has what jrpcx uses of a Pydantic model, which is not installed here."""
+
+            def __init__(self, **fields: object) -> None:
+                self.fields = fields
+
+            @classmethod
+            def model_validate(cls, data: dict[str, object]) -> Model:
+                return cls(**data)
+
+        client = jrpcx.Client("http://test", transport=MockTransport(_dict_handler))
+        user = client.call("get_user", result_type=Model)
+        assert user.fields == {"name": "Alice", "age": 30}
+
+    def test_result_type_with_lambda(self) -> None:
+        client = jrpcx.Client("http://test", transport=MockTransport(_dict_handler))
+        user = client.call("get_user", result_type=lambda d: User(**d))
+        assert user == User(name="Alice", age=30)
 
     def test_result_type_none_returns_raw(self) -> None:
         transport = MockTransport(_dict_handler)
@@ -72,6 +99,13 @@ class TestAsyncResultType:
         assert isinstance(user, User)
         assert user.name == "Alice"
         await client.aclose()
+
+
+    @pytest.mark.asyncio
+    async def test_async_result_type_with_dataclass(self) -> None:
+        transport = AsyncMockTransport(_dict_handler)
+        client = jrpcx.AsyncClient("http://test", transport=transport)
+        assert await client.call("get_user", result_type=User) == User("Alice", 30)
 
 
 class TestResultTypeIntegration:

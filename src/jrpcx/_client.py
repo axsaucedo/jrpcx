@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from dataclasses import is_dataclass
 from functools import partial
 from typing import Any
 
@@ -229,6 +230,16 @@ def _resolve_params(
     return None
 
 
+def _convert(result: Any, result_type: Callable[..., Any]) -> Any:
+    """Turn a result into the type that the caller asked for."""
+    validate = getattr(result_type, "model_validate", None)  # a Pydantic model
+    if validate is not None:
+        return validate(result)
+    if is_dataclass(result_type) and isinstance(result, dict):
+        return result_type(**result)
+    return result_type(result)
+
+
 # --- Notify proxies ---
 
 
@@ -384,7 +395,7 @@ class JSONRPCClient(BaseJSONRPCClient):
         self._fire_hooks("response", response)
         response.raise_for_error()
         if result_type is not None:
-            return result_type(response.result)
+            return _convert(response.result, result_type)
         return response.result
 
     def _send_notification(
@@ -541,7 +552,7 @@ class AsyncJSONRPCClient(BaseJSONRPCClient):
         self._fire_hooks("response", response)
         response.raise_for_error()
         if result_type is not None:
-            return result_type(response.result)
+            return _convert(response.result, result_type)
         return response.result
 
     async def _send_notification(
