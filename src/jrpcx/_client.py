@@ -126,8 +126,10 @@ class BaseJSONRPCClient:
             payload["params"] = params
         return json.dumps(payload, cls=self._json_encoder).encode()
 
-    def _parse_response(self, data: bytes) -> Response:
-        """Parse JSON-RPC response bytes into a Response object."""
+    def _parse_response(
+        self, data: bytes, request_id: RequestID | None = None
+    ) -> Response:
+        """Parse the bytes of a response, which has to be for `request_id`."""
         try:
             parsed = json.loads(data, cls=self._json_decoder)
         except (json.JSONDecodeError, ValueError) as exc:
@@ -140,7 +142,14 @@ class BaseJSONRPCClient:
                 f"Expected JSON object, got {type(parsed).__name__}"
             )
 
-        return Response.from_dict(parsed)
+        response = Response.from_dict(parsed)
+        # A server that could not read the request reports that without an id.
+        unread = response.is_error and response.id is None
+        if request_id is not None and response.id != request_id and not unread:
+            raise InvalidResponseError(
+                f"The response is for {response.id!r}, not for {request_id!r}"
+            )
+        return response
 
     def _resolve_timeout(
         self,
@@ -353,7 +362,7 @@ class JSONRPCClient(BaseJSONRPCClient):
             request.to_dict(), cls=self._json_encoder
         ).encode()
         response_bytes = self._sync_transport.handle_request(request_bytes)
-        return self._parse_response(response_bytes)
+        return self._parse_response(response_bytes, request.id)
 
     def call(
         self,
@@ -509,7 +518,7 @@ class AsyncJSONRPCClient(BaseJSONRPCClient):
         response_bytes = await self._async_transport.handle_async_request(
             request_bytes
         )
-        return self._parse_response(response_bytes)
+        return self._parse_response(response_bytes, request.id)
 
     async def call(
         self,
