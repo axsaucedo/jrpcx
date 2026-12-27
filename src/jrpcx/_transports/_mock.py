@@ -6,6 +6,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from jrpcx._config import TimeoutTypes
 from jrpcx._models import Request, Response
 from jrpcx._transports import AsyncBaseTransport, BaseTransport
 
@@ -23,6 +24,10 @@ class MockTransport(BaseTransport):
 
     def __init__(self, handler: SyncHandler) -> None:
         self._handler = handler
+
+    def handle_request_within(self, request: bytes, timeout: TimeoutTypes) -> bytes:
+        # A mock answers at once, so any limit holds
+        return self.handle_request(request)
 
     def handle_request(self, request: bytes) -> bytes:
         data = json.loads(request)
@@ -48,6 +53,12 @@ class AsyncMockTransport(AsyncBaseTransport):
 
     def __init__(self, handler: AsyncHandler) -> None:
         self._handler = handler
+
+    async def handle_async_request_within(
+        self, request: bytes, timeout: TimeoutTypes
+    ) -> bytes:
+        # A mock answers at once, so any limit holds
+        return await self.handle_async_request(request)
 
     async def handle_async_request(self, request: bytes) -> bytes:
         data = json.loads(request)

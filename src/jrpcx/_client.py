@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from functools import partial
 from typing import Any
 
 import httpx
@@ -14,9 +15,7 @@ from jrpcx._exceptions import InvalidResponseError, ProtocolError
 from jrpcx._id_generators import sequential
 from jrpcx._middleware import (
     AsyncMiddleware,
-    AsyncMiddlewareHandler,
     Middleware,
-    MiddlewareHandler,
     build_async_middleware_chain,
     build_middleware_chain,
 )
@@ -329,34 +328,29 @@ class JSONRPCClient(BaseJSONRPCClient):
         if transport is not None:
             self._sync_transport: BaseTransport = transport
         else:
-            httpx_timeout = (
-                self._timeout.read
-                if isinstance(self._timeout, Timeout)
-                else self._timeout
-            )
             self._sync_transport = HTTPTransport(
                 url,
                 headers=headers,
                 auth=auth,
-                timeout=httpx_timeout,
-            )
-        # Build middleware chain wrapping the transport call
-        self._call_handler: MiddlewareHandler | None = None
-        if self._middleware_list:
-            self._call_handler = build_middleware_chain(
-                self._middleware_list,
-                self._inner_send,
+                timeout=self._timeout,
             )
 
     def _get_transport(self) -> BaseTransport:
         return self._sync_transport
 
-    def _inner_send(self, request: Request) -> Response:
+    def _inner_send(
+        self, request: Request, timeout: TimeoutTypes | _UseClientDefault
+    ) -> Response:
         """Innermost handler: serialize request, call transport, parse response."""
         request_bytes = json.dumps(
             request.to_dict(), cls=self._json_encoder
         ).encode()
-        response_bytes = self._sync_transport.handle_request(request_bytes)
+        if isinstance(timeout, _UseClientDefault):
+            response_bytes = self._sync_transport.handle_request(request_bytes)
+        else:
+            response_bytes = self._sync_transport.handle_request_within(
+                request_bytes, timeout
+            )
         return self._parse_response(response_bytes, request.id)
 
     def call(
@@ -367,16 +361,20 @@ class JSONRPCClient(BaseJSONRPCClient):
         timeout: TimeoutTypes | _UseClientDefault = USE_CLIENT_DEFAULT,
         result_type: Callable[..., Any] | None = None,
     ) -> Any:
-        """Make a JSON-RPC call and return the result."""
+        """Make a JSON-RPC call and return the result.
+
+        `timeout` replaces the limit of the client for this call. With a retry
+        middleware it holds for each attempt.
+        """
         self._ensure_open()
         request_id = self._next_id()
         request = Request(method=method, params=params, id=request_id)
         self._fire_hooks("request", method, params)
         try:
-            if self._call_handler is not None:
-                response = self._call_handler(request)
-            else:
-                response = self._inner_send(request)
+            handler = build_middleware_chain(
+                self._middleware_list, partial(self._inner_send, timeout=timeout)
+            )
+            response = handler(request)
         except Exception as exc:
             self._fire_hooks("error", exc)
             raise
@@ -483,36 +481,31 @@ class AsyncJSONRPCClient(BaseJSONRPCClient):
         if transport is not None:
             self._async_transport: AsyncBaseTransport = transport
         else:
-            httpx_timeout = (
-                self._timeout.read
-                if isinstance(self._timeout, Timeout)
-                else self._timeout
-            )
             self._async_transport = AsyncHTTPTransport(
                 url,
                 headers=headers,
                 auth=auth,
-                timeout=httpx_timeout,
-            )
-        # Build async middleware chain
-        self._call_handler: AsyncMiddlewareHandler | None = None
-        if self._middleware_list:
-            self._call_handler = build_async_middleware_chain(
-                self._middleware_list,
-                self._inner_send,
+                timeout=self._timeout,
             )
 
     def _get_transport(self) -> AsyncBaseTransport:
         return self._async_transport
 
-    async def _inner_send(self, request: Request) -> Response:
+    async def _inner_send(
+        self, request: Request, timeout: TimeoutTypes | _UseClientDefault
+    ) -> Response:
         """Innermost async handler: serialize, call transport, parse."""
         request_bytes = json.dumps(
             request.to_dict(), cls=self._json_encoder
         ).encode()
-        response_bytes = await self._async_transport.handle_async_request(
-            request_bytes
-        )
+        if isinstance(timeout, _UseClientDefault):
+            response_bytes = await self._async_transport.handle_async_request(
+                request_bytes
+            )
+        else:
+            response_bytes = await self._async_transport.handle_async_request_within(
+                request_bytes, timeout
+            )
         return self._parse_response(response_bytes, request.id)
 
     async def call(
@@ -523,16 +516,20 @@ class AsyncJSONRPCClient(BaseJSONRPCClient):
         timeout: TimeoutTypes | _UseClientDefault = USE_CLIENT_DEFAULT,
         result_type: Callable[..., Any] | None = None,
     ) -> Any:
-        """Make an async JSON-RPC call and return the result."""
+        """Make an async JSON-RPC call and return the result.
+
+        `timeout` replaces the limit of the client for this call. With a retry
+        middleware it holds for each attempt.
+        """
         self._ensure_open()
         request_id = self._next_id()
         request = Request(method=method, params=params, id=request_id)
         self._fire_hooks("request", method, params)
         try:
-            if self._call_handler is not None:
-                response = await self._call_handler(request)
-            else:
-                response = await self._inner_send(request)
+            handler = build_async_middleware_chain(
+                self._middleware_list, partial(self._inner_send, timeout=timeout)
+            )
+            response = await handler(request)
         except Exception as exc:
             self._fire_hooks("error", exc)
             raise

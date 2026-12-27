@@ -104,6 +104,12 @@ class JSONRPCHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
+        if method == "headers":
+            self._send_json(
+                {"jsonrpc": "2.0", "result": dict(self.headers), "id": request_id}
+            )
+            return
+
         result = _dispatch(method, params)
 
         if isinstance(result, dict) and "__error__" in result:

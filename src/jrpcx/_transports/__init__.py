@@ -8,12 +8,22 @@ from __future__ import annotations
 
 from typing import Any
 
+from jrpcx._config import TimeoutTypes
+
 
 class BaseTransport:
     """Synchronous transport interface."""
 
     def handle_request(self, request: bytes) -> bytes:
         raise NotImplementedError
+
+    def handle_request_within(self, request: bytes, timeout: TimeoutTypes) -> bytes:
+        """Handle a request that has a time limit of its own.
+
+        Override this if the transport can keep to one. A limit that would be
+        ignored is an error.
+        """
+        raise TypeError(f"{type(self).__name__} takes no timeout for a single call")
 
     def close(self) -> None:
         pass
@@ -30,6 +40,16 @@ class AsyncBaseTransport:
 
     async def handle_async_request(self, request: bytes) -> bytes:
         raise NotImplementedError
+
+    async def handle_async_request_within(
+        self, request: bytes, timeout: TimeoutTypes
+    ) -> bytes:
+        """Handle a request that has a time limit of its own.
+
+        Override this if the transport can keep to one. A limit that would be
+        ignored is an error.
+        """
+        raise TypeError(f"{type(self).__name__} takes no timeout for a single call")
 
     async def aclose(self) -> None:
         pass
