@@ -77,3 +77,36 @@ def test_mock_transport_takes_a_limit_and_never_waits() -> None:
     transport = jrpcx.MockTransport(lambda r: jrpcx.Response(id=r.id, result=1))
     client = jrpcx.Client("http://test", transport=transport)
     assert client.call("anything", timeout=1.0) == 1
+
+
+CLIENTS = [jrpcx.Client, jrpcx.AsyncClient]
+TRANSPORTS = [jrpcx.HTTPTransport, jrpcx.AsyncHTTPTransport]
+
+
+@pytest.mark.parametrize("client_class", CLIENTS)
+def test_client_without_a_limit_stops_after_30_seconds(client_class: Any) -> None:
+    http = client_class("http://test")._get_transport()._client
+    assert http.timeout == httpx.Timeout(30.0)
+
+
+@pytest.mark.parametrize("transport_class", TRANSPORTS)
+def test_transport_without_a_limit_stops_after_30_seconds(transport_class: Any) -> None:
+    assert transport_class("http://test")._client.timeout == httpx.Timeout(30.0)
+
+
+@pytest.mark.parametrize("client_class", CLIENTS)
+def test_none_waits_without_limit(client_class: Any) -> None:
+    http = client_class("http://test", timeout=None)._get_transport()._client
+    assert http.timeout == httpx.Timeout(None)
+
+
+def test_limit_that_is_left_out_of_timeout_is_no_limit() -> None:
+    limits = jrpcx.Timeout(connect=5)
+    http = jrpcx.HTTPTransport("http://test", timeout=limits)._client
+    assert http.timeout == httpx.Timeout(connect=5, read=None, write=None, pool=None)
+
+
+def test_http_client_of_ones_own_keeps_its_limit() -> None:
+    own = httpx.Client(timeout=7.0)
+    transport = jrpcx.HTTPTransport("http://test", client=own)
+    assert transport._client.timeout == httpx.Timeout(7.0)

@@ -45,3 +45,6 @@ class Timeout:
 
 # Timeout types — can be float shorthand or Timeout object
 TimeoutTypes = float | Timeout | None
+
+# What holds when nobody sets a limit. None is a choice, and means no limit.
+DEFAULT_TIMEOUT = Timeout(30.0)

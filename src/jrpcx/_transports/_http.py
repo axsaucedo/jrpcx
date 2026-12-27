@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 
-from jrpcx._config import Timeout, TimeoutTypes
+from jrpcx._config import DEFAULT_TIMEOUT, Timeout, TimeoutTypes
 from jrpcx._exceptions import ConnectionError as RPCConnectionError
 from jrpcx._exceptions import HTTPStatusError, TimeoutError, TransportError
 from jrpcx._transports import AsyncBaseTransport, BaseTransport
@@ -33,7 +33,7 @@ class HTTPTransport(BaseTransport):
         *,
         headers: dict[str, str] | None = None,
         auth: httpx.Auth | tuple[str, str] | None = None,
-        timeout: TimeoutTypes | httpx.Timeout = None,
+        timeout: TimeoutTypes | httpx.Timeout = DEFAULT_TIMEOUT,
         client: httpx.Client | None = None,
     ) -> None:
         self._url = url
@@ -93,7 +93,7 @@ class AsyncHTTPTransport(AsyncBaseTransport):
         *,
         headers: dict[str, str] | None = None,
         auth: httpx.Auth | tuple[str, str] | None = None,
-        timeout: TimeoutTypes | httpx.Timeout = None,
+        timeout: TimeoutTypes | httpx.Timeout = DEFAULT_TIMEOUT,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._url = url

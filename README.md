@@ -102,7 +102,7 @@ client = jrpcx.Client(
 
 For a user name and a password, pass `auth=("user", "pass")` in place of the header. With both, httpx sends the login and drops the token.
 
-`timeout` takes seconds, or `jrpcx.Timeout(connect=5, read=60)` for separate limits. Without it a call may wait forever. `client.call("slow_method", timeout=60)` sets another limit for one call.
+`timeout` takes seconds, or `jrpcx.Timeout(connect=5, read=60)` for separate limits, where one that is left out is no limit. The default is 30 seconds. It holds for each step, to connect and each wait for data, so a server that keeps sending may take longer in all. For slow methods, `client.call("slow_method", timeout=300)` sets another limit for one call, and `timeout=None` waits as long as it takes.
 
 ### Error Handling
 
@@ -245,6 +245,8 @@ client = jrpcx.Client(
     ],
 )
 ```
+
+By default, transport errors are repeated, and a timeout is one of them. The server may have done the work already, so for calls that must not run twice, pass `retry_on=(jrpcx.ConnectionError,)`.
 
 For async clients use `async_retry`:
 
