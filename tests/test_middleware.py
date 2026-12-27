@@ -66,10 +66,12 @@ class TestMiddlewareChain:
             )
             return call_next(modified)
 
-        chain = build_middleware_chain([uppercase_mw], _echo_handler)
+        def method_handler(req: Request) -> Response:
+            return Response(id=req.id, result=req.method)
+
+        chain = build_middleware_chain([uppercase_mw], method_handler)
         resp = chain(Request(method="test", id=1))
-        # The echo handler returns params, but the method was uppercased
-        assert resp.result is None  # no params
+        assert resp.result == "TEST"
 
     def test_response_modification(self) -> None:
         """Middleware can modify the response."""

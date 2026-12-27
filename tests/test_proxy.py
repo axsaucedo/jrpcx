@@ -71,14 +71,16 @@ class TestSyncProxyWorkflows:
             assert c.no_params() == "ok"
 
     def test_mixed_params_raises(self) -> None:
+        captured: list[str] = []
         transport = MockTransport(
-            capture_handler([])  # type: ignore[arg-type]
+            capture_handler(captured)  # type: ignore[arg-type]
         )
         client = JSONRPCClient(
             "http://localhost", transport=transport
         )
         with pytest.raises(TypeError, match="Cannot mix"):
             client.echo(1, name="Alice")
+        assert captured == []
 
     def test_proxy_getattr_reserved_raises(self) -> None:
         transport = MockTransport(

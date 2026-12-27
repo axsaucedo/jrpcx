@@ -317,7 +317,7 @@ class TestBatchMiddleware:
                 batch.echo("hello")
 
             # Batch goes through transport directly.
-            # The important thing is it works correctly.
+            assert calls == ["echo"]
             assert len(batch.results) == 2
             assert batch.results[0].result == 3
 

@@ -59,17 +59,19 @@ class TestJsonDecoder:
     def test_custom_decoder(self) -> None:
         """Custom decoder is used when parsing responses."""
 
-        class StrictDecoder(json.JSONDecoder):
-            pass
+        class DecimalDecoder(json.JSONDecoder):
+            def __init__(self) -> None:
+                super().__init__(parse_float=Decimal)
 
         transport = MockTransport(_echo_handler)
         client = jrpcx.Client(
             "http://test",
             transport=transport,
-            json_decoder=StrictDecoder,
+            json_decoder=DecimalDecoder,
         )
-        result = client.call("test", [1, 2, 3])
-        assert result == [1, 2, 3]
+        result = client.call("test", [1.10])
+        assert result == [Decimal("1.10")]
+        assert isinstance(result[0], Decimal)
         client.close()
 
 
