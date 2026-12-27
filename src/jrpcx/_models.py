@@ -7,7 +7,11 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
-from jrpcx._exceptions import InvalidResponseError, error_class_for_code
+from jrpcx._exceptions import (
+    HTTPStatusError,
+    InvalidResponseError,
+    error_class_for_code,
+)
 from jrpcx._types import JSONParams, RequestID
 
 _JSONRPC_VERSION = "2.0"
@@ -144,3 +148,17 @@ class Response:
             result=result,
             error=error_data,
         )
+
+
+def error_reply(exc: HTTPStatusError) -> bytes:
+    """Return the JSON-RPC error that came with a bad HTTP status.
+
+    Many servers send both. The error says more than the status, so it is
+    what the caller should see. Without one, the status is raised.
+    """
+    try:
+        if Response.from_dict(json.loads(exc.body)).is_error:
+            return exc.body
+    except (ValueError, InvalidResponseError):
+        pass
+    raise exc

@@ -10,8 +10,8 @@ import json
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
-from jrpcx._exceptions import InvalidResponseError, ProtocolError
-from jrpcx._models import Response
+from jrpcx._exceptions import HTTPStatusError, InvalidResponseError, ProtocolError
+from jrpcx._models import Response, error_reply
 from jrpcx._types import JSONParams, RequestID
 
 if TYPE_CHECKING:
@@ -332,7 +332,10 @@ class BatchCollector:
             self._results = BatchResult([])
             return
         batch_bytes = json.dumps(self._requests).encode()
-        response_bytes = self._transport.handle_request(batch_bytes)
+        try:
+            response_bytes = self._transport.handle_request(batch_bytes)
+        except HTTPStatusError as exc:
+            response_bytes = error_reply(exc)
         self._results = _read_batch(response_bytes, self._requests)
 
 
@@ -408,7 +411,8 @@ class AsyncBatchCollector:
             self._results = BatchResult([])
             return
         batch_bytes = json.dumps(self._requests).encode()
-        response_bytes = await self._transport.handle_async_request(
-            batch_bytes
-        )
+        try:
+            response_bytes = await self._transport.handle_async_request(batch_bytes)
+        except HTTPStatusError as exc:
+            response_bytes = error_reply(exc)
         self._results = _read_batch(response_bytes, self._requests)

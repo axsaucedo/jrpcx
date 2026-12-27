@@ -96,6 +96,10 @@ class JSONRPCHandler(BaseHTTPRequestHandler):
         params = request.get("params")
         request_id = request.get("id")
 
+        if method == "http_error":
+            self._send_http_error(params, request_id)
+            return
+
         # Notification: no id field means no response
         if request_id is None:
             _dispatch(method, params)
@@ -132,6 +136,10 @@ class JSONRPCHandler(BaseHTTPRequestHandler):
         """Handle a batch of JSON-RPC requests."""
         if not requests:
             self._send_error(-32600, "Invalid Request: empty batch", None)
+            return
+
+        if requests[0].get("method") == "http_error":
+            self._send_http_error(requests[0]["params"], None)
             return
 
         responses: list[dict[str, Any]] = []
@@ -176,6 +184,18 @@ class JSONRPCHandler(BaseHTTPRequestHandler):
             return
 
         self._send_json_raw(responses)
+
+    def _send_http_error(self, params: dict[str, Any], request_id: Any) -> None:
+        """Send this HTTP status, with a JSON-RPC error if there is one."""
+        body = b"<h1>sorry</h1>"
+        if params.get("error"):
+            body = json.dumps(
+                {"jsonrpc": "2.0", "error": params["error"], "id": request_id}
+            ).encode()
+        self.send_response(params["status"])
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _send_json(self, data: dict[str, Any]) -> None:
         body = json.dumps(data).encode()

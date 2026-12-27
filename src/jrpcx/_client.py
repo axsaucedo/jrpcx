@@ -11,7 +11,7 @@ import httpx
 
 from jrpcx._batch import AsyncBatchCollector, BatchCollector
 from jrpcx._config import Timeout, TimeoutTypes
-from jrpcx._exceptions import InvalidResponseError, ProtocolError
+from jrpcx._exceptions import HTTPStatusError, InvalidResponseError, ProtocolError
 from jrpcx._id_generators import sequential
 from jrpcx._middleware import (
     AsyncMiddleware,
@@ -19,7 +19,7 @@ from jrpcx._middleware import (
     build_async_middleware_chain,
     build_middleware_chain,
 )
-from jrpcx._models import Request, Response
+from jrpcx._models import Request, Response, error_reply
 from jrpcx._transports import AsyncBaseTransport, BaseTransport
 from jrpcx._transports._http import AsyncHTTPTransport, HTTPTransport
 from jrpcx._types import (
@@ -345,12 +345,15 @@ class JSONRPCClient(BaseJSONRPCClient):
         request_bytes = json.dumps(
             request.to_dict(), cls=self._json_encoder
         ).encode()
-        if isinstance(timeout, _UseClientDefault):
-            response_bytes = self._sync_transport.handle_request(request_bytes)
-        else:
-            response_bytes = self._sync_transport.handle_request_within(
-                request_bytes, timeout
-            )
+        try:
+            if isinstance(timeout, _UseClientDefault):
+                response_bytes = self._sync_transport.handle_request(request_bytes)
+            else:
+                response_bytes = self._sync_transport.handle_request_within(
+                    request_bytes, timeout
+                )
+        except HTTPStatusError as exc:
+            response_bytes = error_reply(exc)
         return self._parse_response(response_bytes, request.id)
 
     def call(
@@ -498,14 +501,16 @@ class AsyncJSONRPCClient(BaseJSONRPCClient):
         request_bytes = json.dumps(
             request.to_dict(), cls=self._json_encoder
         ).encode()
-        if isinstance(timeout, _UseClientDefault):
-            response_bytes = await self._async_transport.handle_async_request(
-                request_bytes
-            )
-        else:
-            response_bytes = await self._async_transport.handle_async_request_within(
-                request_bytes, timeout
-            )
+        transport = self._async_transport
+        try:
+            if isinstance(timeout, _UseClientDefault):
+                response_bytes = await transport.handle_async_request(request_bytes)
+            else:
+                response_bytes = await transport.handle_async_request_within(
+                    request_bytes, timeout
+                )
+        except HTTPStatusError as exc:
+            response_bytes = error_reply(exc)
         return self._parse_response(response_bytes, request.id)
 
     async def call(

@@ -73,6 +73,7 @@ class HTTPTransport(BaseTransport):
                 f"HTTP {exc.response.status_code}: "
                 f"{exc.response.reason_phrase}",
                 status_code=exc.response.status_code,
+                body=exc.response.content,
             ) from exc
         except httpx.HTTPError as exc:
             raise TransportError(str(exc)) from exc
@@ -134,6 +135,7 @@ class AsyncHTTPTransport(AsyncBaseTransport):
                 f"HTTP {exc.response.status_code}: "
                 f"{exc.response.reason_phrase}",
                 status_code=exc.response.status_code,
+                body=exc.response.content,
             ) from exc
         except httpx.HTTPError as exc:
             raise TransportError(str(exc)) from exc
