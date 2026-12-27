@@ -96,22 +96,6 @@ class BaseJSONRPCClient:
     def _next_id(self) -> RequestID:
         return next(self._id_generator)
 
-    def _build_request_bytes(
-        self,
-        method: str,
-        params: JSONParams = None,
-    ) -> tuple[bytes, RequestID]:
-        """Build a JSON-RPC request and return (bytes, id)."""
-        request_id = self._next_id()
-        payload: dict[str, Any] = {
-            "jsonrpc": "2.0",
-            "method": method,
-            "id": request_id,
-        }
-        if params is not None:
-            payload["params"] = params
-        return json.dumps(payload, cls=self._json_encoder).encode(), request_id
-
     def _build_notification_bytes(
         self,
         method: str,
@@ -145,15 +129,6 @@ class BaseJSONRPCClient:
                 f"The response is for {response.id!r}, not for {request_id!r}"
             )
         return response
-
-    def _resolve_timeout(
-        self,
-        timeout: TimeoutTypes | _UseClientDefault,
-    ) -> TimeoutTypes:
-        """Resolve per-request timeout, falling back to client default."""
-        if isinstance(timeout, _UseClientDefault):
-            return self._timeout
-        return timeout
 
     def _ensure_open(self) -> None:
         if self._closed:
