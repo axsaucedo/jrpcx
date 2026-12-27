@@ -65,6 +65,32 @@ def log_response(
     return hook
 
 
+# The endings of names whose values are not for a log, without case, "_" and "-"
+_SECRET = (
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "apikey",
+    "authorization",
+    "credentials",
+)
+
+
+def _hide_secrets(value: Any) -> Any:
+    """Return a copy in which the values of secret names are ``***``."""
+    if isinstance(value, dict):
+        return {
+            k: "***"
+            if str(k).lower().replace("_", "").replace("-", "").endswith(_SECRET)
+            else _hide_secrets(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_hide_secrets(v) for v in value]
+    return value
+
+
 def _one_line(text: str) -> str:
     """Show line breaks and control characters, so that they do nothing."""
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
@@ -72,7 +98,7 @@ def _one_line(text: str) -> str:
 
 def _summarize(value: Any) -> str:
     """Summarize a value for logging, truncating if too long."""
-    return _shorten(repr(value))
+    return _shorten(repr(_hide_secrets(value)))
 
 
 def _shorten(text: str, max_length: int = 80) -> str:

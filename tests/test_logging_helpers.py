@@ -143,3 +143,21 @@ class TestWhatStaysOutOfTheLog:
     ) -> None:
         line = self._log(caplog, ErrorData(code=-32000, message="Straße 'x' fehlt"))[-1]
         assert line == "← JSON-RPC error [-32000]: Straße 'x' fehlt"
+
+    @pytest.mark.parametrize(
+        "name",
+        ["password", "Password", "api_key", "apiKey", "access_token", "client-secret"],
+    )
+    def test_secrets_are_hidden(
+        self, caplog: pytest.LogCaptureFixture, name: str
+    ) -> None:
+        params = {"user": "ann", "auth": [{name: "hunter2"}]}
+        request, response = self._log(caplog, {name: "hunter2"}, params)
+        assert "hunter2" not in request + response
+        assert "ann" in request
+        assert params == {"user": "ann", "auth": [{name: "hunter2"}]}
+
+    def test_other_names_are_shown(self, caplog: pytest.LogCaptureFixture) -> None:
+        request, _ = self._log(caplog, None, {"max_tokens": 5, "query": "secret"})
+        assert "'max_tokens': 5" in request
+        assert "'query': 'secret'" in request
